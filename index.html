@@ -3758,11 +3758,7 @@ window.copyContextForClaude = function() {
 // DASHBOARD BOS — renderDashboard() + SIMULATOR + FILTERS
 // ════════════════════════════════════════════════════════════
 
-function isReinvestment(cat) {
-  if (!cat) return false;
-  var c = String(cat).toLowerCase().trim();
-  return c.indexOf('закупк') !== -1 || c.indexOf('реинвест') !== -1 || c.indexOf('инвентар') !== -1 || c === 'товар';
-}
+// isReinvestment() defined in new_helpers.js — not duplicated here
 // ============================================================
 // NEW renderDashboard() — Business Operating System
 // This replaces the original renderDashboard (lines 1803-2274)
