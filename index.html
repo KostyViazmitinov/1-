@@ -1559,6 +1559,7 @@ let firebaseUrl = localStorage.getItem('asm_firebase_url') || '';
 let storeCode = localStorage.getItem('asm_store_code') || '';
 let syncEnabled = !!(firebaseUrl && storeCode);
 let eventSource = null;
+let sseReconnectTimer = null;
 let syncDebounceTimer = null;
 let isSyncing = false;
 let lastRemoteHash = '';
@@ -1566,7 +1567,7 @@ let lastRemoteHash = '';
 function getFirebasePath() {
   // Clean the URL and build path
   let url = firebaseUrl.replace(/\/+$/, '');
-  return `${url}/stores/${storeCode}`;
+  return `${url}/stores/${encodeURIComponent(storeCode)}`;
 }
 
 function setSyncStatus(status) {
@@ -1651,37 +1652,43 @@ async function pullFromFirebase() {
   }
 }
 
-function applyRemoteData(data) {
+function toStoreArray(val) {
+  if (Array.isArray(val)) return val;
+  if (val && typeof val === 'object') return Object.values(val);
+  return [];
+}
+
+function applyRemoteData(data, silent) {
   let changed = false;
   
-  const remoteProducts = data.products || [];
+  const remoteProducts = toStoreArray(data.products);
   if (JSON.stringify(remoteProducts) !== JSON.stringify(state.products)) {
     state.products = remoteProducts;
     changed = true;
   }
   
-  const remoteIn = data.deliveriesIn || [];
+  const remoteIn = toStoreArray(data.deliveriesIn);
   if (JSON.stringify(remoteIn) !== JSON.stringify(state.deliveriesIn)) {
     state.deliveriesIn = remoteIn;
     changed = true;
   }
   
-  const remoteOut = data.deliveriesOut || [];
+  const remoteOut = toStoreArray(data.deliveriesOut);
   if (JSON.stringify(remoteOut) !== JSON.stringify(state.deliveriesOut)) {
     state.deliveriesOut = remoteOut;
     changed = true;
   }
   
-  const remoteExp = data.expenses || [];
+  const remoteExp = toStoreArray(data.expenses);
   if (JSON.stringify(remoteExp) !== JSON.stringify(state.expenses)) {
     state.expenses = remoteExp;
     changed = true;
   }
 
   if (changed) {
-    localStorage.setItem('asm_state', JSON.stringify(state));
+    saveLocal();
     renderCurrentTab();
-    showToast('🔄 Данные обновлены', false, 'sync');
+    if (!silent) showToast('🔄 Данные обновлены', false, 'sync');
   }
 }
 
@@ -1693,11 +1700,23 @@ function mergeArrays(local, remote) {
   return Array.from(merged.values());
 }
 
+function stopRealtimeListener() {
+  if (sseReconnectTimer) {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+  }
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+}
+
 function startRealtimeListener() {
   if (!syncEnabled || eventSource) return;
 
   try {
-    eventSource = new EventSource(`${getFirebasePath()}/data.json`);
+    const activeUrl = `${getFirebasePath()}/data.json`;
+    eventSource = new EventSource(activeUrl);
 
     eventSource.addEventListener('put', (e) => {
       if (isSyncing) return;
@@ -1722,8 +1741,10 @@ function startRealtimeListener() {
 
     eventSource.onerror = () => {
       setSyncStatus('error');
-      // Reconnect after 5 seconds
-      setTimeout(() => {
+      // Reconnect after 5 seconds (only if still enabled)
+      if (sseReconnectTimer) clearTimeout(sseReconnectTimer);
+      sseReconnectTimer = setTimeout(() => {
+        sseReconnectTimer = null;
         if (eventSource) {
           eventSource.close();
           eventSource = null;
@@ -2033,40 +2054,97 @@ document.getElementById('setup-connect-btn').addEventListener('click', async () 
     return;
   }
 
+  // Validate Firebase key characters
+  if (/[.#$/\[\]]/.test(code)) {
+    showToast('⚠️ В коде нельзя использовать . # $ / [ ]', false);
+    return;
+  }
+
+  const cleanUrl = url.replace(/\/+$/, '');
+  const oldCode = storeCode;
+  const isSwitchingStore = !!(oldCode && oldCode !== code);
+
   // Test connection
   const btn = document.getElementById('setup-connect-btn');
   btn.textContent = '⏳ Подключение...';
   btn.disabled = true;
 
   try {
-    const testUrl = `${url.replace(/\/+$/, '')}/stores/${code}/data.json`;
+    const testUrl = `${cleanUrl}/stores/${encodeURIComponent(code)}/data.json`;
     const resp = await fetch(testUrl);
     if (!resp.ok) {
       if (resp.status === 401 || resp.status === 403) throw new Error('Нет доступа (проверьте правила Firebase)');
       throw new Error(`Ошибка подключения: ${resp.status}`);
     }
 
+    const data = await resp.json();
+    const hasLocalData = state.products.length > 0 || state.deliveriesIn.length > 0 || state.deliveriesOut.length > 0 || state.expenses.length > 0;
+
+    // Never silently copy the previous store's data into a brand-new store code
+    let shouldResetEmpty = false;
+    if (!data) {
+      if (isSwitchingStore) {
+        shouldResetEmpty = true;
+      } else if (hasLocalData) {
+        const keepLocal = confirm(
+          `Магазин "${code}" ещё пустой в облаке.\n\n` +
+          `OK — перенести текущие локальные данные в "${code}".\n` +
+          `Отмена — создать новый ЧИСТЫЙ магазин "${code}".`
+        );
+        shouldResetEmpty = !keepLocal;
+      }
+    }
+
+    // Cancel any pending debounced push and disconnect previous store's SSE stream
+    clearTimeout(syncDebounceTimer);
+    stopRealtimeListener();
+    lastRemoteHash = '';
+
     // Save config
-    firebaseUrl = url.replace(/\/+$/, '');
+    firebaseUrl = cleanUrl;
     storeCode = code;
     localStorage.setItem('asm_firebase_url', firebaseUrl);
     localStorage.setItem('asm_store_code', storeCode);
+    localStorage.setItem('asm_setup_done', '1');
     syncEnabled = true;
 
-    // Pull existing data
-    const data = await resp.json();
+    if (isSwitchingStore) {
+      state.productFilter = 'Все';
+      state.productTagFilter = null;
+      state.expenseFilter = 'Все';
+      state.deliveryFilter = 'Все';
+      state.searchQuery = '';
+      state.editingItem = null;
+      state.editingType = null;
+    }
+
+    let toastMsg = '🔗 Синхронизация подключена!';
     if (data) {
-      applyRemoteData(data);
+      applyRemoteData(data, true);
+      lastRemoteHash = JSON.stringify(data);
+      if (isSwitchingStore) {
+        saveLocal();
+        renderCurrentTab();
+        toastMsg = `🔗 Переключено на магазин: ${code}`;
+      }
     } else {
-      // First connection — push current local data
+      if (shouldResetEmpty) {
+        state.products = [];
+        state.deliveriesIn = [];
+        state.deliveriesOut = [];
+        state.expenses = [];
+        saveLocal();
+        renderCurrentTab();
+        toastMsg = `🆕 Создан новый чистый магазин: ${code}`;
+      }
       await pushToFirebase();
     }
 
     startRealtimeListener();
     hideSetupScreen();
-    showToast('🔗 Синхронизация подключена!', false, 'sync');
+    showToast(toastMsg, false, 'sync');
     haptic('success');
-    
+
     btn.textContent = '🔗 Подключить синхронизацию';
     btn.disabled = false;
   } catch (err) {
