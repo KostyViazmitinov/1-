@@ -1400,7 +1400,7 @@
     <div class="header-left">
       <button class="header-btn icon" id="exportBtn" title="Экспорт">📤</button>
     </div>
-    <h1 class="header-title"><span class="sync-dot offline" id="syncDot"></span> Lev Store</h1>
+    <h1 class="header-title"><span class="sync-dot offline" id="syncDot"></span> <span id="storeTitle">Store</span></h1>
     <div class="header-right" style="display:flex;align-items:center;gap:6px;">
       <button type="button" class="header-btn" onclick="copyContextForClaude()" title="Скопировать для Claude" style="display:inline-flex;align-items:center;gap:4px;padding:6px 12px;font-size:12px;font-weight:700;background:rgba(0,122,255,0.18);border:1px solid rgba(0,122,255,0.45);border-radius:12px;color:var(--accent);cursor:pointer;">🤖 Claude</button>
       <button class="header-btn icon" id="settingsBtn" title="Настройки">⚙️</button>
@@ -1573,6 +1573,20 @@ function getFirebasePath() {
 function setSyncStatus(status) {
   const dot = document.getElementById('syncDot');
   dot.className = 'sync-dot ' + status;
+}
+
+function getStoreDisplayName() {
+  const raw = (storeCode || '').trim();
+  if (!raw) return 'Store';
+  const formatted = raw.charAt(0).toUpperCase() + raw.slice(1);
+  return `${formatted} Store`;
+}
+
+function updateStoreTitle() {
+  const title = getStoreDisplayName();
+  const el = document.getElementById('storeTitle');
+  if (el) el.textContent = title;
+  document.title = title;
 }
 
 async function pushToFirebase() {
@@ -2107,6 +2121,7 @@ document.getElementById('setup-connect-btn').addEventListener('click', async () 
     localStorage.setItem('asm_store_code', storeCode);
     localStorage.setItem('asm_setup_done', '1');
     syncEnabled = true;
+    updateStoreTitle();
 
     if (isSwitchingStore) {
       state.productFilter = 'Все';
@@ -5084,6 +5099,7 @@ document.getElementById('fileInput').addEventListener('change', (e) => {
 function init() {
   initTelegram();
   loadState();
+  updateStoreTitle();
 
   // Show setup screen on first launch or if no config
   const setupDone = localStorage.getItem('asm_setup_done');
