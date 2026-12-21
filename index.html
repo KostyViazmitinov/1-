@@ -1500,9 +1500,41 @@ const STORAGE_KEYS = {
   deliveriesIn: 'asm_deliveries_in',
   deliveriesOut: 'asm_deliveries_out',
   expenses: 'asm_expenses',
+  categories: 'asm_categories',
 };
 
-const CATEGORIES = ['Все', 'Чехлы', 'Стёкла', 'Зарядки', 'Кабели', 'Наушники', 'AirTag', 'Ремешки', 'Другое'];
+const DEFAULT_CATEGORIES = ['Чехлы', 'Стёкла', 'Зарядки', 'Кабели', 'Наушники', 'AirTag', 'Ремешки', 'Другое'];
+function escapeHtml(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+function normalizeCategories(list) {
+  const cleaned = [];
+  const seen = new Set();
+  (Array.isArray(list) ? list : []).forEach(raw => {
+    const c = String(raw || '').trim();
+    if (!c || c === 'Все') return;
+    const key = c.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      cleaned.push(c);
+    }
+  });
+  return cleaned;
+}
+function getEditableCategories() {
+  if (typeof state !== 'undefined' && Array.isArray(state.categories) && state.categories.length > 0) {
+    return state.categories;
+  }
+  return [...DEFAULT_CATEGORIES];
+}
+function getCategories() {
+  return ['Все', ...getEditableCategories()];
+}
 const EXPENSE_CATEGORIES = ['Все', 'Реклама', 'Объявления', 'Упаковка', 'Доставка', 'Связь', 'Аренда', 'Закупка товара', 'Другое'];
 const DELIVERY_STATUSES_IN = ['В пути', 'На таможне', 'Доставлено'];
 const DELIVERY_STATUSES_OUT = ['Отправлено', 'В пути', 'Доставлено', 'Получено', 'Отказ/Возврат'];
@@ -1599,6 +1631,7 @@ async function pushToFirebase() {
     deliveriesIn: state.deliveriesIn,
     deliveriesOut: state.deliveriesOut,
     expenses: state.expenses,
+    categories: getEditableCategories(),
     updatedAt: Date.now(),
     updatedBy: getUserId(),
   };
@@ -1696,6 +1729,16 @@ function applyRemoteData(data, silent) {
   const remoteExp = toStoreArray(data.expenses);
   if (JSON.stringify(remoteExp) !== JSON.stringify(state.expenses)) {
     state.expenses = remoteExp;
+    changed = true;
+  }
+
+  const remoteCatsRaw = normalizeCategories(toStoreArray(data.categories));
+  const remoteCats = remoteCatsRaw.length > 0 ? remoteCatsRaw : [...DEFAULT_CATEGORIES];
+  if (JSON.stringify(remoteCats) !== JSON.stringify(getEditableCategories())) {
+    state.categories = remoteCats;
+    if (state.productFilter !== 'Все' && state.productFilter !== 'Архив' && !remoteCats.includes(state.productFilter)) {
+      state.productFilter = 'Все';
+    }
     changed = true;
   }
 
@@ -1800,6 +1843,7 @@ function saveLocal() {
   localStorage.setItem(STORAGE_KEYS.deliveriesIn, JSON.stringify(state.deliveriesIn));
   localStorage.setItem(STORAGE_KEYS.deliveriesOut, JSON.stringify(state.deliveriesOut));
   localStorage.setItem(STORAGE_KEYS.expenses, JSON.stringify(state.expenses));
+  localStorage.setItem(STORAGE_KEYS.categories, JSON.stringify(getEditableCategories()));
   if (state.goals) localStorage.setItem('asm_goals', JSON.stringify(state.goals));
 }
 
@@ -1816,6 +1860,7 @@ let state = {
   deliveriesIn: [],
   deliveriesOut: [],
   expenses: [],
+  categories: [...DEFAULT_CATEGORIES],
   currentTab: 'products',
   deliverySegment: 'incoming',
   productFilter: 'Все',
@@ -1832,6 +1877,12 @@ function loadState() {
   state.deliveriesIn = loadData(STORAGE_KEYS.deliveriesIn);
   state.deliveriesOut = loadData(STORAGE_KEYS.deliveriesOut);
   state.expenses = loadData(STORAGE_KEYS.expenses);
+  try {
+    const savedCats = normalizeCategories(JSON.parse(localStorage.getItem(STORAGE_KEYS.categories) || '[]'));
+    state.categories = savedCats.length > 0 ? savedCats : [...DEFAULT_CATEGORIES];
+  } catch (e) {
+    state.categories = [...DEFAULT_CATEGORIES];
+  }
   try {
     const savedGoals = localStorage.getItem('asm_goals');
     if (savedGoals) state.goals = JSON.parse(savedGoals);
@@ -2148,6 +2199,7 @@ document.getElementById('setup-connect-btn').addEventListener('click', async () 
         state.deliveriesIn = [];
         state.deliveriesOut = [];
         state.expenses = [];
+        state.categories = [...DEFAULT_CATEGORIES];
         saveLocal();
         renderCurrentTab();
         toastMsg = `🆕 Создан новый чистый магазин: ${code}`;
@@ -2239,6 +2291,193 @@ window.toggleArchiveProduct = function(id, shouldArchive) {
   });
 };
 
+// Editable Product Categories Manager
+function buildCategoriesManagerHTML() {
+  const cats = getEditableCategories();
+  const rows = cats.map((cat, i) => {
+    const count = state.products.filter(p => p.category === cat).length;
+    return `
+      <div style="display:flex;align-items:center;gap:8px;padding:8px 10px;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-xs);">
+        <input
+          type="text"
+          id="cat-edit-input-${i}"
+          class="form-input"
+          value="${escapeHtml(cat)}"
+          onkeydown="if(event.key==='Enter'){event.preventDefault();renameProductCategory(${i});}"
+          style="flex:1;min-width:0;padding:8px 10px;font-size:14px;background:var(--bg-secondary);"
+        >
+        <span style="font-size:11px;color:var(--text-tertiary);white-space:nowrap;min-width:34px;text-align:right;">${count} шт</span>
+        <button
+          type="button"
+          onclick="renameProductCategory(${i})"
+          title="Сохранить название"
+          style="flex-shrink:0;width:34px;height:34px;border:none;border-radius:10px;background:var(--green-bg);color:var(--green);font-size:15px;font-weight:700;cursor:pointer;"
+        >✓</button>
+        <button
+          type="button"
+          onclick="deleteProductCategory(${i})"
+          title="Удалить категорию"
+          style="flex-shrink:0;width:34px;height:34px;border:none;border-radius:10px;background:var(--red-bg);color:var(--red);font-size:14px;cursor:pointer;"
+        >🗑</button>
+      </div>`;
+  }).join('');
+
+  return `
+    <div id="categories-manager-root">
+      <div style="font-size:12px;color:var(--text-secondary);margin-bottom:12px;line-height:1.4;">
+        Нажми на любую категорию, чтобы изменить название, и сохрани кнопкой <b>✓</b>. Товары переименуются автоматически.
+      </div>
+      <div style="display:flex;gap:8px;margin-bottom:14px;">
+        <input
+          type="text"
+          id="new-cat-input"
+          class="form-input"
+          placeholder="Новая категория..."
+          onkeydown="if(event.key==='Enter'){event.preventDefault();addProductCategory();}"
+          style="flex:1;padding:10px 12px;font-size:14px;"
+        >
+        <button
+          type="button"
+          class="btn btn-primary"
+          onclick="addProductCategory()"
+          style="width:auto;margin-top:0;padding:10px 16px;white-space:nowrap;"
+        >+ Добавить</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        ${rows}
+      </div>
+    </div>`;
+}
+
+function refreshCategoriesManager() {
+  const root = document.getElementById('categories-manager-root');
+  if (root) root.outerHTML = buildCategoriesManagerHTML();
+}
+
+function refreshProductCategorySelect(oldName, newName) {
+  const sel = document.getElementById('product-category-select');
+  if (!sel) return;
+  let currentVal = sel.value;
+  if (oldName && currentVal === oldName) currentVal = newName;
+  const cats = getEditableCategories();
+  const optionsList = (currentVal && !cats.includes(currentVal)) ? [...cats, currentVal] : cats;
+  sel.innerHTML = optionsList.map(c =>
+    `<option value="${escapeHtml(c)}" ${c === currentVal ? 'selected' : ''}>${escapeHtml(c)}</option>`
+  ).join('');
+  if (optionsList.includes(currentVal)) sel.value = currentVal;
+}
+
+window.openCategoriesManager = function() {
+  if (!Array.isArray(state.categories) || state.categories.length === 0) {
+    state.categories = [...DEFAULT_CATEGORIES];
+  }
+  if (typeof openDrillDown === 'function') {
+    openDrillDown('✏️ КАТЕГОРИИ ТОВАРОВ', buildCategoriesManagerHTML());
+  }
+};
+
+window.addProductCategory = function() {
+  const input = document.getElementById('new-cat-input');
+  if (!input) return;
+  const name = input.value.trim();
+  if (!name) {
+    showToast('⚠️ Введите название категории', true);
+    return;
+  }
+  if (name === 'Все') {
+    showToast('⚠️ Название «Все» зарезервировано', true);
+    return;
+  }
+  const cats = [...getEditableCategories()];
+  if (cats.some(c => c.toLowerCase() === name.toLowerCase())) {
+    showToast('⚠️ Такая категория уже есть', true);
+    return;
+  }
+  cats.push(name);
+  state.categories = cats;
+  saveState();
+  renderProducts();
+  refreshProductCategorySelect();
+  refreshCategoriesManager();
+  haptic('success');
+  showToast(`✅ Добавлена категория «${name}»`);
+};
+
+window.renameProductCategory = function(index) {
+  const input = document.getElementById(`cat-edit-input-${index}`);
+  if (!input) return;
+  const cats = [...getEditableCategories()];
+  const oldName = cats[index];
+  if (!oldName) return;
+  const newName = input.value.trim();
+  if (!newName) {
+    showToast('⚠️ Название не может быть пустым', true);
+    input.value = oldName;
+    return;
+  }
+  if (newName === 'Все') {
+    showToast('⚠️ Название «Все» зарезервировано', true);
+    input.value = oldName;
+    return;
+  }
+  if (newName === oldName) {
+    showToast('ℹ️ Название не изменилось');
+    return;
+  }
+  if (cats.some((c, i) => i !== index && c.toLowerCase() === newName.toLowerCase())) {
+    showToast('⚠️ Такая категория уже есть', true);
+    input.value = oldName;
+    return;
+  }
+  cats[index] = newName;
+  state.categories = cats;
+  state.products.forEach(p => {
+    if (p.category === oldName) p.category = newName;
+  });
+  if (state.editingItem && state.editingType === 'product' && state.editingItem.category === oldName) {
+    state.editingItem.category = newName;
+  }
+  if (state.productFilter === oldName) state.productFilter = newName;
+  saveState();
+  renderProducts();
+  refreshProductCategorySelect(oldName, newName);
+  refreshCategoriesManager();
+  haptic('success');
+  showToast(`✏️ «${oldName}» → «${newName}»`);
+};
+
+window.deleteProductCategory = function(index) {
+  const cats = [...getEditableCategories()];
+  const oldName = cats[index];
+  if (!oldName) return;
+  if (cats.length <= 1) {
+    showToast('⚠️ Должна остаться хотя бы 1 категория', true);
+    return;
+  }
+  const remaining = cats.filter((_, i) => i !== index);
+  const affected = state.products.filter(p => p.category === oldName);
+  const fallback = remaining.includes('Другое') ? 'Другое' : remaining[0];
+  if (affected.length > 0) {
+    const ok = confirm(`В категории «${oldName}» есть товары (${affected.length} шт.).\nУдалить её и перенести товары в «${fallback}»?`);
+    if (!ok) return;
+    affected.forEach(p => { p.category = fallback; });
+    if (state.editingItem && state.editingType === 'product' && state.editingItem.category === oldName) {
+      state.editingItem.category = fallback;
+    }
+  } else {
+    const ok = confirm(`Удалить категорию «${oldName}»?`);
+    if (!ok) return;
+  }
+  state.categories = remaining;
+  if (state.productFilter === oldName) state.productFilter = 'Все';
+  saveState();
+  renderProducts();
+  refreshProductCategorySelect(oldName, fallback);
+  refreshCategoriesManager();
+  haptic('medium');
+  showToast(`🗑 Категория «${oldName}» удалена`);
+};
+
 function renderProducts() {
   const activeProducts = state.products.filter(p => !p.isArchived);
   const archivedProducts = state.products.filter(p => p.isArchived);
@@ -2279,20 +2518,21 @@ function renderProducts() {
   const allTags = [...new Set(activeProducts.flatMap(p => p.tags || []))].sort();
 
   const filtersEl = document.getElementById('product-filters');
-  let filtersHTML = CATEGORIES.map(cat =>
-    `<button class="chip ${state.productFilter === cat ? 'active' : ''}" data-filter="${cat}">${cat}</button>`
+  let filtersHTML = getCategories().map(cat =>
+    `<button class="chip ${state.productFilter === cat ? 'active' : ''}" data-filter="${escapeHtml(cat)}">${escapeHtml(cat)}</button>`
   ).join('');
   if (archivedProducts.length > 0) {
     filtersHTML += `<button class="chip ${state.productFilter === 'Архив' ? 'active' : ''}" data-filter="Архив" style="color:var(--text-secondary);border:1px dashed var(--border);">📁 Архив (${archivedProducts.length})</button>`;
   }
+  filtersHTML += `<button type="button" class="chip chip-edit-cats" onclick="openCategoriesManager()" title="Редактировать категории" style="color:var(--accent);border:1px dashed rgba(0,122,255,0.45);background:rgba(0,122,255,0.08);font-weight:600;">✏️ Категории</button>`;
   if (allTags.length > 0) {
     filtersHTML += '<span style="display:inline-block;width:1px;height:20px;background:var(--border);margin:0 4px;vertical-align:middle;"></span>';
     filtersHTML += allTags.map(tag =>
-      `<button class="chip chip-tag ${state.productTagFilter === tag ? 'active' : ''}" data-tag="${tag}">${tag}</button>`
+      `<button class="chip chip-tag ${state.productTagFilter === tag ? 'active' : ''}" data-tag="${escapeHtml(tag)}">${escapeHtml(tag)}</button>`
     ).join('');
   }
   filtersEl.innerHTML = filtersHTML;
-  filtersEl.querySelectorAll('.chip:not(.chip-tag)').forEach(chip => {
+  filtersEl.querySelectorAll('.chip:not(.chip-tag):not(.chip-edit-cats)').forEach(chip => {
     chip.addEventListener('click', () => {
       state.productFilter = chip.dataset.filter;
       haptic('light');
@@ -4700,8 +4940,17 @@ function getFormHTML(type, item) {
       return `
         <div class="form-group"><label class="form-label">Наименование</label>
           <input class="form-input" name="name" value="${v.name || ''}" placeholder="Чехол iPhone 15 Pro Max" required></div>
-        <div class="form-group"><label class="form-label">Категория</label>
-          <select class="form-select" name="category">${CATEGORIES.filter(c => c !== 'Все').map(c => `<option value="${c}" ${v.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+        <div class="form-group">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <label class="form-label" style="margin-bottom:0;">Категория</label>
+            <button type="button" onclick="openCategoriesManager()" style="background:none;border:none;color:var(--accent);font-size:12px;font-weight:600;cursor:pointer;padding:2px 4px;">✏️ Изменить</button>
+          </div>
+          <select class="form-select" id="product-category-select" name="category">${(() => {
+            const cats = getEditableCategories();
+            const list = (v.category && !cats.includes(v.category)) ? [...cats, v.category] : cats;
+            return list.map(c => `<option value="${escapeHtml(c)}" ${v.category === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('');
+          })()}</select>
+        </div>
         <div class="form-row">
           <div class="form-group"><label class="form-label">Цена закупки ₴</label>
             <input class="form-input" name="buyPrice" type="number" step="0.01" value="${v.buyPrice || ''}" placeholder="0" required></div>
@@ -5053,6 +5302,7 @@ document.getElementById('exportBtn').addEventListener('click', () => {
   const data = {
     products: state.products, deliveriesIn: state.deliveriesIn,
     deliveriesOut: state.deliveriesOut, expenses: state.expenses,
+    categories: getEditableCategories(),
     exportedAt: new Date().toISOString(),
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -5082,6 +5332,10 @@ document.getElementById('fileInput').addEventListener('change', (e) => {
         if (data.deliveriesIn) state.deliveriesIn = data.deliveriesIn;
         if (data.deliveriesOut) state.deliveriesOut = data.deliveriesOut;
         if (data.expenses) state.expenses = data.expenses;
+        if (Array.isArray(data.categories)) {
+          const cats = normalizeCategories(data.categories);
+          if (cats.length > 0) state.categories = cats;
+        }
         saveState();
         renderCurrentTab();
         showToast('📥 Импортировано');
